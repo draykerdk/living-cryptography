@@ -12,15 +12,22 @@ const { ASSUMPTIONS, admitEpoch } = require('./admission');
 
 const SEED = 'upow experiment';
 
-// 1. Work against verification, with real hashing: one honest ticket, three verifiers.
+// 1. Work against verification, with real sequential cross-chunk hashing: one honest ticket, three verifiers.
 function cost() {
   const rows = [];
+  const beaconHex = U.beacon(SEED, 1);
   for (const [chunks, d] of [[1024, 16], [1024, 64], [1024, 256]]) {
     const requester = U.requesterKey(SEED, `cost ${chunks} ${d}`);
+    const reg = U.buildRegistration([requester.id]);
+    const regProof = reg.prove(requester.id);
     const fragment = U.fragment(SEED, `cost ${chunks} ${d}`, chunks, 64);
-    const work = U.solve(requester.id, fragment, d);
+    const work = U.solve(beaconHex, requester.id, fragment, d);
     const verifiers = Array.from({ length: 3 }, (_, i) => ({ ...U.nodeKey(SEED, `v${i}`), operator: `op${i}` }));
-    const v = U.verifyBy(verifiers, { requester: requester.id, commitment: U.commitment(fragment), root: work.root, chunkCount: chunks, d, s: 8, seed: 11 }, (pos) => U.respond(work, fragment, pos));
+    const v = U.verifyBy(
+      verifiers,
+      { beacon: beaconHex, regRoot: reg.root, regProof, requester: requester.id, commitment: U.commitment(fragment), root: work.root, chunkCount: chunks, d, s: 8, seed: 11 },
+      (pos) => U.respond(work, fragment, pos),
+    );
     rows.push({ chunks, d, s: 8, verifiers: 3, passed: v.passed, requesterHashes: work.hashes, networkHashes: v.hashes, ratio: +(v.hashes / work.hashes).toFixed(4) });
   }
   return rows;
@@ -31,6 +38,7 @@ function cheating() {
   const chunks = 64;
   const s = 8;
   const trials = 1000;
+  const beaconHex = U.beacon(SEED, 2);
   const fragment = U.fragment(SEED, 'cheating', chunks, 16);
   const C = U.commitment(fragment);
   const requester = U.requesterKey(SEED, 'cheater');
@@ -40,11 +48,11 @@ function cheating() {
       const rand = U.rng(Math.round(f * 1000) * 10 + verifiers);
       let passed = 0;
       for (let t = 0; t < trials; t++) {
-        const work = U.cheatSolve(requester.id, fragment, 1, f, rand);
+        const work = U.cheatSolve(beaconHex, requester.id, fragment, 1, f, rand);
         let all = true;
         for (let k = 0; k < verifiers && all; k++) {
           const positions = U.challenge(rand, chunks, s);
-          all = U.verify({ requester: requester.id, commitment: C, root: work.root, positions, response: U.respond(work, fragment, positions), d: 1 }).ok;
+          all = U.verify({ beacon: beaconHex, requester: requester.id, commitment: C, root: work.root, positions, response: U.respond(work, fragment, positions), d: 1 }).ok;
         }
         if (all) passed++;
       }
@@ -61,7 +69,18 @@ function admission() {
   for (const botnet of [0, 1e3, 1e4, 1e5, 1e6]) {
     for (const memberQuota of [true, false]) {
       const r = admitEpoch({ botnet, memberQuota });
-      rows.push({ botnet, memberQuota, difficulty: r.difficulty, members: `${r.members.admitted}/${r.members.wanted}`, anonymous: `${r.anonymous.admitted}/${r.anonymous.wanted}`, botTickets: r.botnet.admitted, amplification: +r.amplification.toFixed(4), audits: r.useful.audits, puzzles: r.useful.puzzles });
+      rows.push({
+        botnet,
+        memberQuota,
+        difficulty: r.difficulty,
+        members: `${r.members.admitted}/${r.members.wanted}`,
+        anonymous: `${r.anonymous.admitted}/${r.anonymous.wanted}`,
+        botTickets: r.botnet.admitted,
+        amplification: +r.amplification.toFixed(4),
+        audits: r.useful.audits,
+        networkTasks: r.useful.networkTasks,
+        puzzles: r.useful.puzzles,
+      });
     }
   }
   return rows;

@@ -1,88 +1,93 @@
 # uPOW: the admission ticket
 
-Specification of the unit of proof of work a requester runs before it may attempt to authenticate: what it takes as input, how its cost is set, how the network verifies it, and how the work splits between authentication and the network's own needs. It answers [open function #1](https://github.com/draykerdk/living-cryptography/issues/1). Format version 0, a draft.
+Specification of the unit of proof of work a requester runs before it may attempt to authenticate: what it takes as input, how its cost is set, how the network verifies it, and how the work splits between authentication and the network's own distributed computation. It answers [open function #1](https://github.com/draykerdk/living-cryptography/issues/1). Format version 0, a draft.
 
 Nothing here runs. A [reference model](https://github.com/draykerdk/living-cryptography/tree/master/tools/upow) implements the mechanism with real hashing and signatures, and measures it (section 7). It is a model to reason and measure with, not software to deploy.
 
-Drayker has earlier drafts on this subject, mostly in Portuguese, that are not published yet. When they are, this specification will need to be reconciled with them.
+This specification reconciles the public sketch with Drayker's Living Cryptography architecture: verifiable useful network work, two-neighbor Hydra relaying, non-manipulable verifier draws, sequential resistance to parallel GPU/ASIC bypass, and two-gate AI verification on the secondary testing network.
 
 ## 1. The idea in one paragraph
 
-Before a request may attempt to authenticate, its requester takes a packet of work drawn at random, processes it, and has the result checked by at least three independent nodes. If it passes, the requester receives a ticket that is good for one attempt. The work is real work the network needs: an audit of an encrypted fragment that storage nodes hold. The requester only ever sees ciphertext. Checking the work costs the network a small fraction of what doing it cost the requester, so the network never spends more than the requester who asks it to. A failed authentication spends the ticket: each further attempt costs new work. This is the sense in which repeating a brute-force attempt stops paying off.
+Before a request may attempt to authenticate, its requester pre-commits an ephemeral key before the epoch randomness is revealed, draws a useful network task from that beacon, executes sequentially chained verifiable work over encrypted ciphertext (seeing no plaintext), and has the result checked by at least three independent verifiers from the drawn committee. If it passes, the requester receives a single-use ticket bound to that committee. Checking the work costs the network a small fraction of what doing it cost the requester (amplification ≪ 1). Under load, tickets prioritize real distributed work the network needs—encrypted fragment audits, two-neighbor relay/verification tasks, and verifiable Dk compute—falling back to synthetic puzzles only if the useful queue is temporarily saturated. A failed authentication spends the ticket: each further attempt costs new work.
 
 ## 2. The flow
 
-1. **Epoch and beacon.** Time is divided into epochs (60 seconds in the model). Each epoch has a public random value, the beacon, produced jointly by independent operators so that no one can predict it before the epoch starts. With it, each shard publishes the epoch's difficulty `d` (section 4) and the list of fragments to be audited.
-2. **The requester's key.** The requester generates an ephemeral key for this attempt. It says nothing about who they are.
-3. **The task.** Its task is fixed by the beacon and its key: `index = H(beacon ‖ key) mod tasks`. This is the "global random queue": it exists only as this rule, with no server that hands out tasks and could be flooded, and no requester can choose an easy or precomputed task.
-4. **The work.** The requester fetches the fragment, encrypted, `L` chunks, from any node that holds it. For each chunk `i` it computes a keyed leaf: `d` chained SHA-256 hashes starting from `H("keyed" ‖ key ‖ i ‖ chunk_i)`. It builds a Merkle tree over the keyed leaves. Its root is the result. Because the leaves include the requester's key, the work cannot be handed to anyone else or reused.
-5. **The verifiers.** Five nodes of five distinct operators are drawn from the beacon and the requester's key. Neither the requester nor any one node chooses them. The requester sends the root to them.
-6. **The check.** Each verifier independently draws `s` positions (8 in the model) after receiving the root. For each position the requester returns the chunk, its path in the fragment's published tree and its path in the keyed tree. The verifier checks that:
-   - the chunk belongs to the fragment the storage nodes committed to when they stored it;
-   - the keyed leaf, recomputed from the chunk, leads to the root.
-7. **The ticket.** Each verifier whose check passes signs an attestation. A ticket needs attestations from **at least three distinct operators**: the same threshold the network uses to accept modules and veto-chain entries. No single node can admit anyone or block anyone. With five drawn, two can fail or refuse and the requester still gets through.
-8. **The attempt.** The requester presents the ticket with one authentication attempt. A node checks the attestations, the epoch (valid in its own epoch and the next) and the ticket's nullifier, a hash of a secret only the requester knows. It records the nullifier as spent. Whatever the outcome, the ticket is gone: a failed attempt costs a new ticket.
+1. **Pre-epoch registration (commit-then-beacon).** Before epoch `e` begins, a requester commits its ephemeral key `requesterId` into the epoch `e − 1` registration Merkle tree, whose root `regRoot` is sealed *before* `beacon(e)` is revealed. Because `requesterId` is fixed before the beacon is known, no attacker can grind ephemeral keys to pick a cached fragment, steer which verifiers are drawn, or choose which two neighbors they relay for.
+2. **Epoch and beacon.** Time is divided into epochs (60 seconds in the model). Independent operators jointly produce `beacon(e)` so nobody can predict it beforehand. With it, each shard publishes the epoch's difficulty `d` (section 4) and the useful task queue (fragments due for audit and distributed network verification tasks).
+3. **Task, verifier and two-neighbor relay assignment.** From `(beacon, regRoot, requesterId)`, three deterministic draws run without any central queue server:
+   - **Task:** `index = H("assign" ‖ beacon ‖ regRoot ‖ requesterId) mod tasks`.
+   - **Verifiers:** five nodes of five distinct operators ranked by `H("verifier" ‖ beacon ‖ regRoot ‖ requesterId ‖ node_id)`.
+   - **Hydra relay peers:** two independent neighboring nodes ranked by `H("relay" ‖ beacon ‖ regRoot ‖ requesterId ‖ node_id)` whose packets/verification work the connection helps carry, without letting an attacker choose whom to eclipse.
+4. **Sequentially chained work.** For a fragment audit, the requester fetches the encrypted fragment (`L` chunks) along with a **signed storage receipt** from the storage node serving it. To prevent a GPU or ASIC from computing all `L` chunks in parallel, each keyed leaf chains sequentially from the previous leaf:
+   - `leaf_0 = H^d("keyed" ‖ beacon ‖ requesterId ‖ 0 ‖ 0^32 ‖ chunk_0)`
+   - `leaf_i = H^d("keyed" ‖ beacon ‖ requesterId ‖ i ‖ leaf_{i−1} ‖ chunk_i)`
+   The requester builds a Merkle tree over `leaf_0 … leaf_{L−1}` and commits its root to the five assigned verifiers. Total sequential depth is `L·d` hashes: massively parallel hardware gains no `L`-way speedup over a single phone core.
+5. **The check.** Each verifier confirms `requesterId` belongs to `regRoot`, then independently draws `s` random positions (8 in the model) after receiving the committed root. For each position `i`, the requester returns `chunk_i`, its Merkle path in the fragment's published commitment, `leaf_{i−1}` with its path in the keyed tree, and `leaf_i`'s path. The verifier checks:
+   - `chunk_i` matches the fragment's published commitment; if not, a valid **signed storage receipt** makes the mismatch cryptographically provable fault evidence against that storage node (`fragment-mismatch`), whereas an unsigned mismatch is rejected as `unproven-mismatch` so requesters cannot frame honest nodes;
+   - `leaf_{i−1}` belongs to the requester's committed tree (for `i > 0`);
+   - recomputing `d` sequential hashes from `(beacon, requesterId, i, leaf_{i−1}, chunk_i)` leads to the committed root.
+6. **The ticket.** Each verifier whose check passes signs an attestation bound to `(epoch, nullifier, verifierSetHash)`. A ticket needs attestations from **at least three distinct operators belonging to the drawn five-verifier committee**—preventing arbitrary off-draw colluding operators from minting tickets. With five drawn, two can fail or refuse and the requester still gets through.
+7. **The attempt.** The requester presents the ticket with one authentication attempt. The admission layer checks the committee binding, attestations, epoch window (`epoch` and `epoch + 1`), and ticket nullifier, recording the nullifier as spent. Whatever the outcome, the ticket is consumed.
 
-The attestations are issued blind (section 8): the nodes that checked the work cannot link the ticket to the attempt it is spent on, so the ticket says nothing about who did the work.
+In production, attestations are issued blind (threshold blind signatures) so the verifying committee cannot link a ticket to the attempt where it is spent.
 
 ## 3. Inputs
 
 | input | who provides it | what it is |
 |---|---|---|
-| beacon | independent operators, jointly, per epoch | the unpredictable value that fixes tasks and verifiers |
-| difficulty `d` | the shard, by the rule of section 4, published with the beacon | hash iterations per leaf |
-| task list | the shard | the fragments due for audit this epoch, each with the commitment published when it was stored |
-| fragment | any node holding it | `L` chunks of ciphertext; the requester holds no key to it |
-| requester key | the requester | ephemeral, one per attempt |
+| `regRoot` | epoch `e − 1` header | Merkle root of ephemeral requester keys committed before `beacon(e)` |
+| `beacon` | independent operators, jointly, per epoch | unpredictable randomness fixing tasks, verifiers and relay peers |
+| difficulty `d` | the shard, by the rule of section 4 | sequential hash iterations per chunk |
+| task queue | the shard | encrypted fragments due for audit (with published commitments) and distributed network verification tasks |
+| fragment + receipt | storage node holding it | `L` ciphertext chunks plus storage-node signature over served chunks |
+| `requesterId` | the requester | ephemeral key pre-committed in `regRoot` |
 | `s` | the specification | positions each verifier checks (8) |
-| verifiers | drawn from the beacon and the requester key | five nodes of distinct operators; three must attest |
+| verifiers | drawn from `(beacon, regRoot, requesterId)` | five nodes of distinct operators; three from this set must attest |
+| relay peers | drawn from `(beacon, regRoot, requesterId)` | two distinct operators whose traffic/checks the connection assists |
 
 ## 4. The cost, and who sets it
 
-The requester's work for one ticket is about `L·d` hashes, plus `3L` for the two trees. The shard sets `d` for each epoch by a published rule from the load it measured, the demand divided by what its verifiers can check:
+The requester's sequential work for one ticket is `L·d` chained hashes, plus `3L − 2` hashes for the two Merkle trees. The shard computes `d` per epoch from measured load (`demand / capacity`) using the exact published rule shared by `upow.js` and `admission.js`:
 
 ```
-d = min(d_max, max(d_min, d_base · load))        load = demand / capacity
+d = min(d_max, max(d_min, round(d_base · max(1, load))))        load = demand / capacity
 ```
 
-- **`d_max` protects people, not the network.** It is the most a reference low-end phone can do within the time a person can wait (10 seconds in the model). Past it, the shard stops raising the price and rations instead. A difficulty that only a data centre can pay would turn the defence into a denial of service against members.
-- **The bounds are not a node's choice.** `d_base`, `d_min`, `d_max` and the reference phone are parameters of the specification, changed through the members' process. The shard only applies the rule, and anyone can recompute `d` from the published load.
-- **Members do not pay the raised price.** A member presents an anonymous per-person quota token (section 6) and works at `d_base` whatever the load.
+- **`d_max` protects people, not the network.** It is the most a reference low-end phone computes sequentially within the maximum wait (10 seconds in the model). Because cross-chunk chaining forces sequential evaluation, a GPU cluster does not bypass this ceiling by parallelizing across `L` chunks.
+- **The bounds are governed by members.** `d_base`, `d_min`, `d_max` and the reference phone are specification parameters, never arbitrary per-node choices; anyone can recompute `d` from published load.
+- **Members keep access at `d_base`.** Active members present an unlinkable per-person quota token (section 6) and work at `d_base` regardless of flood load, capped only by physical shard verification capacity.
 
 ## 5. Verification, and why cheating does not pay
 
-Each verifier checks `s` positions. That costs `s·(1 + 2·log₂L + d)` hashes, against about `L·d` for the work: a small fraction that shrinks as `d` grows (section 7).
+Each verifier checks `s` positions. Because checking position `i` also verifies `leaf_{i−1}` in the committed tree, verification costs at most `s·(1 + 3·log₂L + d)` hashes against `L·d` for the work: still a few percent of requester cost, shrinking as `d` grows (section 7).
 
-A cheater who computes only `c` of the `L` keyed leaves and makes up the rest passes a verifier only if all `s` positions it draws fall among the computed ones. With three verifiers drawing independently, the probability is:
+A cheater who computes only `c` of the `L` keyed leaves and fabricates the rest passes a verifier only if all `s` challenged positions fall inside the computed set. With three verifiers drawing independently:
 
 ```
 p = [ c(c−1)…(c−s+1) / L(L−1)…(L−s+1) ]³  ≤  (c/L)^(3s)
 ```
 
-The expected work per ticket obtained is `c / p ≥ L · (L/c)^(3s−1) ≥ L`. It is never lower than doing the work honestly, and grows very fast as the cheater skips more. Cheating never pays. Section 7 measures it.
-
-A chunk that does not match the fragment's published commitment fails the check as `fragment-mismatch`. That failure is evidence against the storage node that served it: it lost or altered the fragment.
+Expected work per ticket obtained is `c / p ≥ L · (L/c)^(3s−1) ≥ L`. Cheating is always more expensive than honest work.
 
 ## 6. Not a denial of service against legitimate users
 
-- **Amplification at most 1, by construction.** The network spends verification, a few percent of the requester's work (section 7), and spends it only on tickets it has capacity to check. Excess submissions are dropped before any verification.
-- **Members keep access under any flood.** A botnet has many machines but cannot make many UIDs. Each member holds a quota of attempts per epoch, presented as an anonymous single-use token, so it does not say which member they are (the per-person uniqueness of the [UID identity requirements](https://github.com/draykerdk/uid/blob/master/docs/identity-requirements.md), P3). Members' quota is served first and at `d_base`.
-- **Weak devices can delegate.** A phone can have the work done by a device or node its member trusts, such as their personal Dk. The ticket is valid whoever computed it.
-- **What is not protected.** Requesters without a UID compete with the botnet for what capacity remains. Section 7 shows that a thousand phone-class bots take about half of their access, and ten thousand nearly all of it. No amount of work protects anonymous access against a large enough botnet: only personhood does.
-- **Volumetric floods** that saturate links before any protocol runs are outside what the uPOW can address. They need capacity spread across many independent nodes, as Dk Network proposes.
+- **Amplification far below 1, by construction.** Three verifiers together spend ~2.35–5.8% of the requester's work, and only up to the shard's verification capacity.
+- **Members keep access under any flood.** A botnet has many machines but cannot mint many UIDs. Each active member holds a per-person quota of unlinkable single-use tokens ([UID identity requirements](https://github.com/draykerdk/uid/blob/master/docs/identity-requirements.md), C7/P3), served first at `d_base` up to shard capacity.
+- **Weak devices can delegate.** A phone can delegate the sequential work to a trusted device or its personal Dk node.
+- **What is not protected.** Anonymous requesters without a quota token compete with botnets for remaining pool capacity. Volumetric link saturation is addressed at the network layer by distributing entry points across independent operators ([Dk Network](https://dknetwork.drayker.org)).
 
 ## 7. Measurements
 
-From `node experiment.js` in the reference model. Every number below is regenerated by that command, byte for byte, and a test fails if this section differs from its output. The assumptions (phone and bot hash rates, capacity, demand) are parameters of [`admission.js`](https://github.com/draykerdk/living-cryptography/blob/master/tools/upow/admission.js), meant to be changed.
+From `node experiment.js` in the reference model. Every number below is regenerated by that command, byte for byte, and a test fails if this section differs from its output. The assumptions (single-core sequential hash rates, capacity, audit and network-task demand) are parameters of [`admission.js`](https://github.com/draykerdk/living-cryptography/blob/master/tools/upow/admission.js), meant to be varied.
 
 <!-- experiment:start -->
 ### Work against verification
 
 | chunks | d | s | verifiers | passed | requesterHashes | networkHashes | ratio |
 |---|---|---|---|---|---|---|---|
-| 1024 | 16 | 8 | 3 | 3 | 19454 | 888 | 0.0456 |
-| 1024 | 64 | 8 | 3 | 3 | 68606 | 2040 | 0.0297 |
-| 1024 | 256 | 8 | 3 | 3 | 265214 | 6648 | 0.0251 |
+| 1024 | 16 | 8 | 3 | 3 | 19454 | 1128 | 0.058 |
+| 1024 | 64 | 8 | 3 | 3 | 68606 | 2280 | 0.0332 |
+| 1024 | 256 | 8 | 3 | 3 | 265214 | 6888 | 0.026 |
 
 ### Cheating
 
@@ -97,53 +102,52 @@ From `node experiment.js` in the reference model. Every number below is regenera
 
 ### Admission under a botnet
 
-| botnet | memberQuota | difficulty | members | anonymous | botTickets | amplification | audits | puzzles |
-|---|---|---|---|---|---|---|---|---|
-| 0 | true | 16 | 2000/2000 | 500/500 | 0 | 0.0456 | 2500 | 0 |
-| 0 | false | 16 | 2000/2000 | 500/500 | 0 | 0.0456 | 2500 | 0 |
-| 1000 | true | 9765 | 2000/2000 | 272/500 | 2727 | 0.0235 | 3000 | 1999 |
-| 1000 | false | 9765 | 1332/2000 | 334/500 | 3333 | 0.0235 | 3000 | 1999 |
-| 10000 | true | 9765 | 2000/2000 | 29/500 | 2970 | 0.0235 | 3000 | 1999 |
-| 10000 | false | 9765 | 190/2000 | 48/500 | 4761 | 0.0235 | 3000 | 1999 |
-| 100000 | true | 9765 | 2000/2000 | 2/500 | 2997 | 0.0235 | 3000 | 1999 |
-| 100000 | false | 9765 | 19/2000 | 5/500 | 4975 | 0.0235 | 3000 | 1999 |
-| 1000000 | true | 9765 | 2000/2000 | 0/500 | 2999 | 0.0235 | 3000 | 1999 |
-| 1000000 | false | 9765 | 1/2000 | 1/500 | 4997 | 0.0235 | 3000 | 1999 |
+| botnet | memberQuota | difficulty | members | anonymous | botTickets | amplification | audits | networkTasks | puzzles |
+|---|---|---|---|---|---|---|---|---|---|
+| 0 | true | 16 | 2000/2000 | 500/500 | 0 | 0.058 | 2500 | 0 | 0 |
+| 0 | false | 16 | 2000/2000 | 500/500 | 0 | 0.058 | 2500 | 0 | 0 |
+| 1000 | true | 9765 | 2000/2000 | 130/500 | 2869 | 0.0235 | 3000 | 1999 | 0 |
+| 1000 | false | 9765 | 740/2000 | 185/500 | 4074 | 0.0235 | 3000 | 1999 | 0 |
+| 10000 | true | 9765 | 2000/2000 | 13/500 | 2986 | 0.0235 | 3000 | 1999 | 0 |
+| 10000 | false | 9765 | 88/2000 | 23/500 | 4888 | 0.0235 | 3000 | 1999 | 0 |
+| 100000 | true | 9765 | 2000/2000 | 1/500 | 2998 | 0.0235 | 3000 | 1999 | 0 |
+| 100000 | false | 9765 | 8/2000 | 3/500 | 4988 | 0.0235 | 3000 | 1999 | 0 |
+| 1000000 | true | 9765 | 2000/2000 | 0/500 | 2999 | 0.0235 | 3000 | 1999 | 0 |
+| 1000000 | false | 9765 | 0/2000 | 1/500 | 4998 | 0.0235 | 3000 | 1999 | 0 |
 <!-- experiment:end -->
 
 **Reading them.**
 
-- *Work against verification.* Three verifiers together spend 2.5–4.6% of the requester's work, and less as `d` grows.
-- *Cheating.* Measured pass rates match the predicted ones within sampling noise. With three verifiers, computing 90% of the leaves costs about eleven times the honest work per ticket obtained, and computing half costs tens of millions of times more.
-- *Admission.* With no attack, everyone gets in at `d_base`. With a botnet, the difficulty reaches `d_max` and stays there. Members with their quota all get in at every botnet size. Without the quota, 10,000 bots leave fewer than one member in ten with access. Anonymous requesters lose about half of their access to a thousand bots and nearly all of it to ten thousand, either way. The network spends about 2.4% of the work it checks throughout. Up to the audit demand (3,000 in the model) the work done is useful audits; beyond it, it is puzzles over synthetic fragments, which cost the storage nodes no bandwidth and give the network nothing but the price.
+- *Work against verification.* Even with cross-chunk sequential chaining closing the 1,024-way GPU parallelization gap, three verifiers together spend only 2.6–5.8% of the requester's work (and less as `d` rises).
+- *Cheating.* Measured pass rates match the analytical formula. With three verifiers, computing 90% of the leaves costs ~11× honest work per ticket, and computing half costs tens of millions of times more.
+- *Admission.* With no attack, everyone enters at `d_base`. Under a botnet, difficulty hits `d_max` and stays capped for phones. Members with quota tokens stay 2000/2000 at every botnet size (within shard capacity), while without quotas 10,000 bots crowd out >95% of members. Network verification overhead stays at **2.35%**, and ticket volume fills all 3,000 storage audits plus 1,999 distributed network tasks (`networkTasks`) before any fallback puzzle is needed.
 
 ## 8. Choices and limits
 
-- **The split between authentication and network work.** The authentication part is small: the challenge and response, the attestations and the ticket. The network part is the audit, nearly all of the work. When the network has fewer audits to do than tickets to issue, as under a flood, the surplus tasks are puzzles over synthetic fragments derived from the beacon. They protect the network by their cost and do nothing else. The reference model reports how many of each.
-- **What the network gets back.** Independent audits that storage nodes still hold the fragments they promised to keep, unaltered, with evidence when they do not. These are checks the network needs anyway, and the three verifiers validate them as they would validate any other result. Computation an attacker spends offline, on their own machines, never reaches the network and cannot be absorbed.
-- **The requester sees only ciphertext.** It computes on encrypted fragments without any key to them. Computing on data while it stays hidden from the one computing (homomorphic encryption) costs a thousand to a million times more and would destroy the economics. The work is chosen so that it does not need it.
-- **Quantum computation.** The work is sequential hashing. Grover's algorithm speeds up searching, not computing a chain of hashes, so a quantum computer does this work no faster than a classical one. The attestations are signatures, and in the model they are Ed25519, which Shor's algorithm breaks. A deployment needs post-quantum signatures (ML-DSA or SLH-DSA). Blind signatures with a post-quantum margin are still young, which is open question 2.
-- **The AI verifier stays out of admission.** The README describes the work as combining a Boolean calculation with a specialised AI that authenticates the request. In this specification, admission depends only on checks anyone can recompute. A learned model can be fooled by inputs crafted for it, and poisoned if attack traffic trains it. It can weigh a request after admission, never decide who may try.
-- **Collusion.** A ticket needs three distinct operators. Three colluding verifiers drawn together can admit anyone, so the draw has to make that unlikely: the operators must be independent and many, which is a property of the network, not of the uPOW. A storage node colluding with a requester gains nothing: the keyed work is bound to the requester's key and has to be done anyway.
-- **Precomputation.** No one knows their task before the beacon, and tickets expire after the next epoch. Work cannot be stockpiled for a burst.
+- **The split between authentication and useful distributed work.** Authentication overhead (pre-registration check, random challenges, committee attestations) is a small fraction (<6%) of total effort. The bulk of requester computation flows into a **pluggable useful-work queue**: (1) encrypted fragment storage audits with signed storage receipts, (2) two-neighbor Hydra relay and batch verification tasks assigned unpredictably by the beacon, and (3) verifiable distributed Dk/testing-network compute units. Beacon-seeded sequential puzzles are used only as a pressure-relief fallback when useful queue demand is temporarily saturated.
+- **Anti-grinding and anti-collusion.** Pre-epoch commitment (`regRoot` sealed before `beacon(e)`) closes post-beacon key grinding so requesters cannot cherry-pick fragments, verifiers or relay peers. Binding tickets to `verifierSetHash` ensures only three distinct operators from the drawn committee—never arbitrary off-draw colluding nodes—can mint a valid ticket.
+- **The requester sees only ciphertext.** Fragment audits and sequential proofs run directly on encrypted chunks without homomorphic encryption overhead.
+- **Quantum computation.** Cross-chunk sequential SHA-256 chaining receives no speedup from Grover's algorithm. Committee attestations use Ed25519 in this v0 model and upgrade to post-quantum signatures (`ML-DSA` or `SLH-DSA`) before production deployment.
+- **Two-gate integration with the specialized AI verifier.** Deterministic uPOW checks form the non-bypassable base gate so amplification stays < 1 and no adversarial input can bypass payment or quota enforcement. On top of that base gate, specialized AI verifiers operate across the secondary testing and main networks to detect anomalous probes, adjust compartmentalization and isolate compromised nodes, evolving through sandboxed adversarial testing rather than unvalidated online updates ([threat model](https://github.com/draykerdk/living-cryptography/blob/master/docs/threat-model-re-encryption.md), section 8–9).
+- **Precomputation.** Tasks, verifiers and sequential chains depend on `beacon(e)` and tickets expire after `epoch + 1`, preventing work stockpiling.
 
 ## 9. Open questions
 
-1. Who runs the beacon, and how its operators are kept independent.
-2. Which blind signature scheme the attestations use, issued by three of five verifiers together, with a post-quantum margin.
-3. How the members' quota tokens are issued without linking them to the member, and how many attempts per epoch a quota holds.
-4. The reference phone, `d_max` and the epoch length, measured on real devices.
-5. How audits are scheduled so that each fragment is audited often enough, and what the network does with a `fragment-mismatch`.
-6. Whether other useful, verifiable work (relaying, checking signatures in batches) can join audits without weakening verification.
+1. Who operates the threshold randomness beacon, and how operator independence is verified without a central directory.
+2. Which threshold blind signature scheme issues committee-bound attestations with a post-quantum margin.
+3. How per-person member quota tokens are issued unlinkably from UID personhood proofs.
+4. Benchmarking reference phone sequential SHA-256 throughput and `d_max` across real low-end devices.
+5. Scheduling policy across storage audits, two-neighbor relay proofs and verifiable Dk distributed compute tasks, plus slashing/isolation rules for provable `fragment-mismatch` faults.
+6. Standardizing verifiable compute kernels for the Dk secondary testing network so additional ML/DFM validation work can join the useful queue with asymmetric verification cost.
 
 ## 10. Reference model
 
 [`tools/upow`](https://github.com/draykerdk/living-cryptography/tree/master/tools/upow), Node 20 or later, no dependencies:
 
-- `upow.js`: beacon, task and verifier assignment, fragments and their commitments, keyed work, challenges, verification, threshold tickets, difficulty;
-- `admission.js`: one epoch of admission at one shard under a botnet, with its assumptions;
+- `upow.js`: pre-epoch registration, beacon, task/verifier/relay assignment, signed storage receipts, sequentially chained keyed work, verification, committee-bound threshold tickets, difficulty;
+- `admission.js`: one epoch of admission at one shard under a botnet using the shared `difficulty()` rule and capacity-capped quotas;
 - `experiment.js`: the measurements of section 7.
 
-`npm test` runs the tests, which include the check that section 7 is the experiment's output.
+`npm test` runs all tests, including the check that section 7 matches `node experiment.js` byte for byte.
 
-Stand-ins: the beacon is a hash of a seed and the epoch; fragments are pseudo-random bytes; attestations are plain Ed25519 signatures, not blind ones.
+Stand-ins: the beacon is a hash of a seed and the epoch; fragments are pseudo-random bytes; attestations are plain Ed25519 signatures rather than threshold blind signatures.
