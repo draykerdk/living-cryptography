@@ -1,0 +1,48 @@
+name: uPOW model
+
+# Runs the tests of tools/upow, which include the check that section 7 of docs/upow.md is
+# the experiment's output, and checks that the experiment is reproducible. Nothing is
+# deployed and nothing outside GitHub is contacted.
+
+on:
+  pull_request:
+    paths:
+      - 'tools/upow/**'
+      - 'docs/upow.md'
+      - '.github/workflows/upow-check.yml'
+  push:
+    branches:
+      - master
+    paths:
+      - 'tools/upow/**'
+      - 'docs/upow.md'
+      - '.github/workflows/upow-check.yml'
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: tools/upow
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Test
+        run: npm test
+
+      - name: Reproducible
+        run: |
+          set -euo pipefail
+          node experiment.js --json > first.json
+          node experiment.js --json > second.json
+          cmp first.json second.json

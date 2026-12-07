@@ -1,0 +1,11 @@
+{
+  "name": "living-cryptography-upow",
+  "private": true,
+  "description": "Reference model of the uPOW admission ticket (living-cryptography#1): task assignment, keyed fragment audit, verification by three independent verifiers, single-use tickets and difficulty under load.",
+  "license": "MIT",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node --test",
+    "experiment": "node experiment.js"
+  }
+}
