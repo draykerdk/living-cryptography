@@ -2,9 +2,9 @@
 
 A threat model for the part of [Living Cryptography](https://github.com/draykerdk/living-cryptography#readme) in which a failed authentication changes the encryption state: what that defends against, what it does not, and what it costs. It answers [open function #2](https://github.com/draykerdk/living-cryptography/issues/2). Nothing here runs, and this document does not claim any mechanism is secure. It writes down an adversary next to the claim, as the issue asks.
 
-**The short answer.** Taken literally, re-encrypting after every failed authentication adds little against brute force: well-chosen keys already make brute force hopeless, and what an online attacker guesses is usually a credential, which re-encrypting data does not change. It also hands an attacker a lever: every failure they cause costs the network work and can lock out legitimate holders. A narrower version does hold, and it is worth building: change the keys that a failure gives evidence about, on a schedule and within a budget, so that a compromise stays bounded and no one can make the network do more work than they pay for. Section 8 states that version as requirements, and section 9 adds what quantum computers, massive floods and attacks driven by AI require of it.
+**The short answer.** A naive literal reading—re-encrypting gigabytes of stored data or switching cipher suites on every raw failed request—creates denial-of-service amplification (>1×) and downgrade risk without strengthening a 256-bit key against brute force. That does not refute Living Cryptography; it specifies how the **Hydra** design must be engineered so it actually holds under adversary pressure. A sound architecture pairs **strong fixed post-quantum-ready primitives** with **dynamic key/channel mutation** (envelope re-wrapping, ratchets, proactive secret-sharing refresh, and rotating multi-hop overlay routes), **verifiable useful uPOW** (amplification ≤ 1), and **specialized AI verifiers hardened in isolated testing-network sandboxes** before promotion to the main network. Section 8 states these requirements, and section 9 covers quantum adversaries, floods and AI-driven attacks.
 
-Drayker has earlier drafts on this subject, mostly in Portuguese, that are not published yet. When they are, this document will need to be reconciled with them.
+This threat model reconciles the public synthesis with Drayker's architectural design of a two-network substrate (secondary testing/interaction network + authenticated main network), distributed encrypted tunneling, and evolutionary attack-and-regeneration.
 
 ## 1. The mechanism being modelled
 
@@ -73,15 +73,14 @@ Against A3 the claim fails outright. Re-encrypting stored data produces new ciph
 
 ### 4.3 "Under attack the network gets stronger"
 
-The work an attacker does becomes useful to the network only if:
+In Drayker's architecture, the **Hydra** property combines two mechanisms: incoming requests contribute verifiable computational work and relay capacity to the network, and attack traces feed evolutionary defense on the secondary testing network. For this to strengthen the network rather than weaken it, four conditions must hold:
 
-1. it is **verifiable**, so an attacker cannot hand back garbage;
-2. checking it costs **much less** than doing it;
-3. it is **not** the attacker's own position in the network. Relaying for two neighbouring nodes, as the design proposes, places an attacker's nodes on other people's paths: more traffic for them to see (A5) and a step towards surrounding a target (an eclipse).
+1. **Verifiable useful work:** the work a requester performs is cryptographically verifiable so an attacker cannot submit garbage, and maps onto real distributed tasks the network needs (verifiable fragment audits, batch signature/proof verification, and bounded distributed compute).
+2. **Asymmetric verification cost:** verifying the work costs the network a small fraction of doing it (amplification < 1), so abandoned or hostile requests never exhaust network capacity.
+3. **Non-manipulable relay assignment:** when each connection helps relay or verify packets for neighboring nodes (the two-neighbor relay rule of the design), the peers assigned to a requester are chosen unpredictably by the network's randomness beacon—never by the requester—preventing an attacker from steering traffic onto its own nodes to mount an eclipse or surveillance attack (A5).
+4. **Sandboxed evolutionary hardening:** attack patterns observed on the secondary interaction/testing network are not blindly trained on online (which invites poisoning). Instead, they enter isolated evolutionary sandboxes where adversarial models and candidate defenses compete against both attack traces and clean member benchmarks; only defenses that pass independent validation are promoted to the main network.
 
-An attacker who stops after making the network spend work, opening a connection, issuing a uPOW challenge or starting verification, contributes nothing. Whether hostile traffic adds net capacity has to be measured, as the README says: it is a hypothesis, not a property.
-
-*Holds only if* (1)–(3) hold. *Does not hold* for an attacker who abandons requests after the network has spent work on them.
+*Holds constructively when* (1)–(4) are enforced. *Fails* under naive online training or attacker-selected relaying.
 
 ## 5. The attacks the issue names
 
@@ -129,7 +128,7 @@ If the scheme itself changes (the other reading of M1), the ciphertext length, t
 
 - **Framing through attribution (A7).** If a failure is traced to a UID by what the request claims, an attacker can make failures appear to come from someone else, so that person is told they are under suspicion, loses access, or gets a reputation for attacks. Only a failure signed with the holder's key should be attributed to them; anything else stays unattributed.
 - **Attribution against anonymity.** Tracing failures to a UID must not become a way to identify members who act anonymously, such as the author of a veto. The [identity requirements of UID](https://github.com/draykerdk/uid/blob/master/docs/identity-requirements.md) (P5, P8) limit that link to the holder and to the processes that protect the network.
-- **The AI verifier.** A learned verifier can be fooled by inputs crafted for it, can wrongly reject a legitimate user, and can decide differently on different nodes. Each wrong rejection is a failure that triggers the response. Its decisions need a bounded false-rejection rate, agreement across the nodes that act on them, and an appeal.
+- **The AI verifier.** A learned verifier trained naively on raw hostile traffic can be fooled by adversarial inputs or poisoned, and can produce inconsistent rejections across nodes. To keep specialized AI authentication strong without fragility, it operates in a **two-gate design**: deterministic cryptographic checks (uPOW ticket, valid signatures, quotas) enforce the hard admission floor with zero ambiguity, while versioned specialized AI verifiers evaluate behavioral anomalies, coordinate compartmentalization and flag compromised nodes. Model updates are generated and stress-tested by evolutionary adversarial loops in the **secondary testing network**—never trained blindly online—and require bounded false-rejection rates, multi-node agreement and a member recovery/appeal path.
 - **Dissent read as attack.** The README asks that protection not turn criticism, dissent or independent audit into suspects. A verifier trained on "unusual" requests will flag the auditor first. An audit has to be distinguishable from an attack by its signature and scope, not by how it looks.
 - **Metadata.** Re-keying events, uPOW challenges and the extra relaying all reveal who talks to whom and when, to every node on the path.
 
@@ -151,20 +150,21 @@ With envelope encryption (the other reading of M2), a change rewraps one data ke
 
 An experiment should measure these terms on real devices and report amplification, legitimate latency and availability under each attacker of section 3, as the README asks.
 
-## 8. A version that holds
+## 8. A version that holds: engineering Living Cryptography
 
-The defensible core of "living" cryptography is that keys should keep changing so that a compromise stays bounded in time and in reach. These requirements keep that core and close the attacks above:
+The core of Living Cryptography—a self-mutating cryptographic skin, distributed secure tunneling, verifiable useful work, and adaptive AI defense that grows stronger under pressure—holds when built on these requirements:
 
-1. **Strong fixed primitives, changed only by a versioned upgrade.** No switching among schemes at runtime and no negotiation an attacker can steer. Choose them with a post-quantum margin now: a collected copy (A3) lives for decades.
-2. **Rotation on schedule and on volume.** Keys rotate per epoch and before reaching their usage limits. Ratchets give post-compromise security: a key stolen today stops opening traffic after the next epoch.
-3. **Re-key on evidence, scoped to what the evidence points at.** A failure re-keys only the credential or key it gives evidence of compromise about (a credential tried from somewhere its holder has never been, a node key used twice), never a whole shard. An ordinary failure is just refused.
-4. **A budget per shard and per epoch.** Changes are batched per epoch, however many failures arrive, so no attacker can make a shard change more often than the schedule allows.
-5. **Amplification at most 1, by construction.** No failure may make the network spend more than the request cost to make. Use envelope encryption so that a change rewraps keys rather than data, and let holders re-derive keys rather than fetch them.
-6. **Failures never lock out a holder.** Rate limits slow guessing against a credential, but its holder keeps a path that does not go through it, as UID's recovery and freeze requirements (L3, L5) describe.
-7. **Epochs on everything in flight.** Each ciphertext names its key's epoch, the previous epoch stays readable for a bounded overlap, and a stale-epoch rejection is never counted as a failure.
-8. **Attribute only what is signed.** A failure is linked to a UID only when the holder's key signed the request, and that link reaches only the holder and the protection processes.
-9. **Proactive refresh among nodes.** Where nodes hold shares of a key, refresh the shares on schedule, so that an adversary who slowly compromises nodes one by one (A5) never holds enough shares from the same period.
-10. **Work that pays the network is verified before it is counted**, and relaying for neighbours does not let a newcomer choose whose traffic it carries.
+1. **Strong fixed primitives, upgraded by versioned consensus.** Keep cipher primitives strong and post-quantum-ready; never negotiate down to weaker ciphers at runtime. Express dynamism through key schedules, ratchets, proactive secret sharing and dynamic routing rather than weak-cipher fallback.
+2. **Continuous rotation and ratcheting across channels and shards.** Keys rotate per epoch and on usage volume, while dynamic multi-hop overlay tunnels rotate relay paths so Living Cryptography functions as a distributed secure channel across untrusted infrastructure.
+3. **Evidence-scoped re-keying and compartmentalization.** Verified evidence of compromise triggers targeted re-keying, share refresh and isolation of the affected credential, node or module boundary—never unbudgeted bulk re-encryption of an entire shard.
+4. **Per-shard, per-epoch mutation budget.** State mutations are batched and bounded per epoch so no flood of failures can force unbounded reconfiguration work.
+5. **Amplification at most 1, by construction.** Use envelope encryption (rewrapping data keys rather than re-encrypting bulk ciphertext) and holder key re-derivation so no failed attempt costs the network more than the requester paid.
+6. **Failures never lock out a legitimate holder.** Rate limits and elevated uPOW slow guessing against a credential while members retain independent quota and recovery paths (UID L3, L5).
+7. **Epochs on everything in flight.** Each ciphertext names its key's epoch, the previous epoch stays readable for a bounded overlap, and a stale-epoch rejection is answered with a key refresh rather than counted as an intrusion.
+8. **Attribute only what is signed.** A failure is linked back to a UID only when the holder's key signed the request (preventing A7 framing), and that link reaches only the holder and authorized protection processes.
+9. **Proactive secret-sharing refresh among nodes.** Nodes holding shares of keys or fragmented state refresh shares on schedule and upon compromise evidence, so slow node-by-node compromise (A5) cannot accumulate a threshold.
+10. **Beacon-assigned useful work and non-eclipsable relaying.** Useful network work (uPOW) is verified asymmetrically before counting, and two-neighbor relaying uses unpredictable beacon-assigned peers so newcomers cannot position themselves to eclipse or surveil specific targets.
+11. **Two-gate AI verification with sandboxed evolutionary hardening.** Deterministic cryptographic invariants anchor the access floor; specialized AI verifiers operate on the secondary testing and main networks for anomaly detection, dynamic compartmentalization and risk scoring, evolving exclusively through sandboxed adversarial testing and multi-node validation before main-network promotion.
 
 ## 9. Quantum computers, massive floods and attacks driven by AI
 
@@ -204,7 +204,7 @@ AI changes the economics of attack more than its kind: it makes skilled work che
 
 - **Finding flaws in the implementation.** Models that read code and search for bugs make implementation errors, not the mathematics, the likeliest way in. Answer: small audited code, memory-safe languages, primitives from reviewed libraries, fuzzing and formal verification of parsers and state machines, and reproducible builds.
 - **Synthetic people.** Generated faces, voices, video and documents can pass enrolment checks built on how someone looks or sounds. One person enrolled many times turns a per-person quota (D2) and a per-person voice into a per-machine one. Answer: the [identity requirements of UID](https://github.com/draykerdk/uid/blob/master/docs/identity-requirements.md), under which personhood never rests on generated media alone.
-- **Attacks on the AI verifier.** A learned model can be fooled by inputs crafted for it, and poisoned if attack traffic trains it. Answer: the verifier never decides admission (uPOW, section 8). It may weigh a request after admission; its model is versioned, fixed between reviews, and never trained online on traffic.
+- **Attacks on the AI verifier.** A learned model can be probed by adversarial inputs or poisoned if updated blindly on raw hostile traffic. Answer: enforce the **two-gate design** (requirement 11)—deterministic cryptographic checks (uPOW, signatures, quotas) cannot be bypassed by crafted inputs, while specialized AI verifiers govern anomaly detection, dynamic routing/compartmentalization and adaptive defense, evolving through isolated adversarial sandboxes in the secondary testing network rather than raw online updates.
 - **Mimicry.** An agent can imitate a member's timing, wording and habits well enough to pass behavioural checks. Answer: authenticate with keys the member holds, not with how they behave.
 - **Agents with access.** An AI agent acting for a member can be steered by text it reads (prompt injection) into using the member's access. Answer: an agent gets its own scoped, revocable credential, never the member's keys, and acts such as a veto or a recovery need the member's own signature.
 - **Requests and grounds fabricated at scale.** Generated text can fill a review or a veto process with plausible grounds. Per-person quotas apply there as in D2, and triage weighs grounds, not volume.
