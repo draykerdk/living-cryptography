@@ -2,7 +2,7 @@
 
 A threat model for the part of [Living Cryptography](https://github.com/draykerdk/living-cryptography#readme) in which a failed authentication changes the encryption state: what that defends against, what it does not, and what it costs. It answers [open function #2](https://github.com/draykerdk/living-cryptography/issues/2). Nothing here runs, and this document does not claim any mechanism is secure. It writes down an adversary next to the claim, as the issue asks.
 
-**The short answer.** Taken literally, re-encrypting after every failed authentication adds little against brute force: well-chosen keys already make brute force hopeless, and what an online attacker guesses is usually a credential, which re-encrypting data does not change. It also hands an attacker a lever: every failure they cause costs the network work and can lock out legitimate holders. A narrower version does hold, and it is worth building: change the keys that a failure gives evidence about, on a schedule and within a budget, so that a compromise stays bounded and no one can make the network do more work than they pay for. Section 8 states that version as requirements.
+**The short answer.** Taken literally, re-encrypting after every failed authentication adds little against brute force: well-chosen keys already make brute force hopeless, and what an online attacker guesses is usually a credential, which re-encrypting data does not change. It also hands an attacker a lever: every failure they cause costs the network work and can lock out legitimate holders. A narrower version does hold, and it is worth building: change the keys that a failure gives evidence about, on a schedule and within a budget, so that a compromise stays bounded and no one can make the network do more work than they pay for. Section 8 states that version as requirements, and section 9 adds what quantum computers, massive floods and attacks driven by AI require of it.
 
 Drayker has earlier drafts on this subject, mostly in Portuguese, that are not published yet. When they are, this document will need to be reconciled with them.
 
@@ -47,6 +47,7 @@ Several things are unspecified, so this model names the readings it assumes. Eac
 | **A6** | network adversary | delay, drop, reorder, partition | — |
 | **A7** | framer | make failures appear to come from someone else's UID | forge that person's signature |
 | **A8** | powerful actor | combine A1–A6 at scale, block the network in a region, treat encryption itself as a threat ([README](https://github.com/draykerdk/living-cryptography#what-an-evaluation-should-establish)) | — |
+| **A9** | attacker with AI | run A1–A7 faster and cheaper: search the code for flaws, generate synthetic people and plausible requests, imitate members, steer members' agents | break sound primitives by being clever (9.3) |
 
 **Trust assumptions.** The primitives used are standard and sound (an authenticated cipher such as AES-256-GCM, a hash such as SHA-256, signatures and key agreement chosen for their post-quantum margin). Nodes are run by independent operators. A member's device is trusted by that member while it is not compromised.
 
@@ -165,7 +166,60 @@ The defensible core of "living" cryptography is that keys should keep changing s
 9. **Proactive refresh among nodes.** Where nodes hold shares of a key, refresh the shares on schedule, so that an adversary who slowly compromises nodes one by one (A5) never holds enough shares from the same period.
 10. **Work that pays the network is verified before it is counted**, and relaying for neighbours does not let a newcomer choose whose traffic it carries.
 
-## 9. Prior art
+## 9. Quantum computers, massive floods and attacks driven by AI
+
+These three come up whenever the network is described as armoured: brute force by quantum computers, floods of traffic, and attacks run with AI. This section says what each can and cannot do against the version of section 8, and what each adds to its requirements. No deployed system is mathematically invulnerable, and this document does not claim that one is. It does name the few parts that hold whatever computation an attacker has (9.4).
+
+### 9.1 A quantum adversary
+
+- **What a quantum computer breaks.** Shor's algorithm breaks the public-key cryptography in use almost everywhere: RSA, Diffie–Hellman and elliptic curves, Ed25519 and X25519 included. Every signature and key agreement built on them falls once a large enough quantum computer exists.
+- **What it only weakens.** Grover's algorithm speeds up search quadratically, so a 256-bit key or hash keeps about 128 bits of security, still out of reach. Its speedup needs one long quantum computation: splitting the search over many machines gains far less, and it gives no help to an online guesser, whose every attempt still has to be sent to the network and answered.
+- **What it does not speed up at all.** Computing a chain of hashes one after another, the work of the [uPOW](https://github.com/draykerdk/living-cryptography/blob/master/docs/upow.md). A quantum adversary pays the same price per attempt as anyone else.
+- **Collect now, decrypt later (A3).** Ciphertext and key exchanges recorded today open once that computer exists. For data meant to last, and for append-only records such as the veto chain, the threat is already present.
+
+Requirements:
+
+- **Q1.** Key agreement is hybrid: a classical exchange (X25519) and a post-quantum key encapsulation (ML-KEM, FIPS 203) combined, so the result is safe while either holds. Signatures move to post-quantum schemes (ML-DSA, FIPS 204, or SLH-DSA, FIPS 205, whose security rests only on its hash), alongside classical ones during the transition.
+- **Q2.** Symmetric keys and hashes are 256 bits.
+- **Q3.** Long-lived secrets are split (9.4), so that one broken exchange yields one share, not the secret.
+- **Q4.** Every primitive carries a version, and replacing one is a versioned upgrade (requirement 1). A broken scheme is retired without the runtime switching of 5.4.
+
+### 9.2 Massive denial of service
+
+A flood comes in two kinds, and each needs its own answer.
+
+- **Volumetric**: packets that fill the links before any computation happens. No cryptography keeps a link from filling. The answers are capacity and spread: many entry points across operators and regions, anycast, dropping traffic that is not even well-formed, and a first reply that costs a node almost nothing and keeps no state, so that spoofed addresses cost the network nothing (as QUIC's retry does).
+- **On the protocol**: requests that look legitimate and make the network compute, the deliberate failer of 5.1 at scale. Pricing works here. The [uPOW specification](https://github.com/draykerdk/living-cryptography/blob/master/docs/upow.md) makes every attempt to authenticate pay with a ticket first, checked by three independent verifiers for about 2.4% of its cost, so amplification stays below 1 (requirement 5). Tor added a similar puzzle to its onion services in 2023, after months of floods against them.
+
+Pricing alone does not protect members: a botnet of a million machines outbids any phone. The uPOW specification's measurements show it. With a per-person quota, members all get in under a botnet of a million. Without one, ten thousand bots leave fewer than one member in ten with access. Requirements:
+
+- **D1.** Every attempt to authenticate costs a ticket, and a failed attempt costs the network nothing beyond refusing it.
+- **D2.** Each member holds a quota of attempts per epoch, presented as an anonymous single-use token: the network learns that a member spent an attempt, not which member.
+- **D3.** Difficulty has a ceiling set by a low-end phone and a maximum wait. Above it, requests without a token wait or are refused while members' quotas still clear. That is the price of anonymity under attack, and it is stated rather than hidden.
+- **D4.** Entry points are spread across independent operators, so that no single provider can be flooded, or ordered, to shut the door (A8).
+
+### 9.3 Attacks driven by AI
+
+AI changes the economics of attack more than its kind: it makes skilled work cheap and fast. What to plan for:
+
+- **Finding flaws in the implementation.** Models that read code and search for bugs make implementation errors, not the mathematics, the likeliest way in. Answer: small audited code, memory-safe languages, primitives from reviewed libraries, fuzzing and formal verification of parsers and state machines, and reproducible builds.
+- **Synthetic people.** Generated faces, voices, video and documents can pass enrolment checks built on how someone looks or sounds. One person enrolled many times turns a per-person quota (D2) and a per-person voice into a per-machine one. Answer: the [identity requirements of UID](https://github.com/draykerdk/uid/blob/master/docs/identity-requirements.md), under which personhood never rests on generated media alone.
+- **Attacks on the AI verifier.** A learned model can be fooled by inputs crafted for it, and poisoned if attack traffic trains it. Answer: the verifier never decides admission (uPOW, section 8). It may weigh a request after admission; its model is versioned, fixed between reviews, and never trained online on traffic.
+- **Mimicry.** An agent can imitate a member's timing, wording and habits well enough to pass behavioural checks. Answer: authenticate with keys the member holds, not with how they behave.
+- **Agents with access.** An AI agent acting for a member can be steered by text it reads (prompt injection) into using the member's access. Answer: an agent gets its own scoped, revocable credential, never the member's keys, and acts such as a veto or a recovery need the member's own signature.
+- **Requests and grounds fabricated at scale.** Generated text can fill a review or a veto process with plausible grounds. Per-person quotas apply there as in D2, and triage weighs grounds, not volume.
+
+### 9.4 The layer that does not depend on hard problems
+
+Most cryptography is secure only while some problem stays hard: factoring, a lattice problem, inverting a hash. A few constructions are secure against an adversary with unlimited computation, quantum or not. They are what can honestly be called mathematically unbreakable:
+
+- **Secret sharing** (Shamir, 1979). A secret split into n shares so that any t of them recover it and fewer than t reveal nothing at all, not merely nothing computable. A key held as shares by independent nodes cannot be recovered by an adversary with fewer than t shares, however much computation they have.
+- **Proactive refresh** (requirement 9). The shares are re-randomised every epoch, so shares stolen in different epochs do not combine. This is the sound form of "the network heals itself under attack": evidence that a node is compromised triggers an early refresh of the shares it held, scoped as in requirement 3, and what the attacker took becomes useless.
+- **Authentication with one-time keys** (Wegman and Carter, 1981). Tags that no amount of computation can forge, for a key used once.
+
+The limit: shares still travel and are stored, and the channels that carry them rest on hard problems (Q1). This layer bounds what any one compromise yields; it does not replace the others.
+
+## 10. Prior art
 
 - **Client puzzles and proof of work against denial of service** (Juels and Brainard, 1999; Hashcash, 1997). They charge a request before the server spends work on it, which is the right order for uPOW. They are also unfair to weak devices: an attacker's botnet computes cheaply, a member's phone does not.
 - **Account lockout.** Long known to turn guessing defences into a denial of service against the account holder. That is the lesson of 5.1.
@@ -173,16 +227,21 @@ The defensible core of "living" cryptography is that keys should keep changing s
 - **Proactive secret sharing** (Herzberg, Jarecki, Krawczyk and Yung, 1995). Shares refreshed periodically, so an attacker who compromises parties over time never gathers a threshold from one period. It is the closest established result to a network that heals itself under attack.
 - **Moving-target defence.** Changing a system's configuration to waste an attacker's reconnaissance. It works against reconnaissance of configurations, not against cryptanalysis, and its benefit has to be weighed against the cost and new failure modes the changes create.
 - **Downgrade attacks** (FREAK and Logjam, 2015). Why a network that switches among schemes is as weak as its weakest scheme.
+- **Post-quantum standards** (NIST FIPS 203, 204 and 205, 2024: ML-KEM, ML-DSA and SLH-DSA). The schemes Q1 names. Hybrid key agreement, classical and post-quantum together, is already deployed in TLS by major browsers.
+- **Proof of work against floods on Tor onion services** (2023). A puzzle whose difficulty follows load, added after months of floods against onion services. The closest deployed precedent for the uPOW and its ceiling.
+- **Secret sharing and information-theoretic authentication** (Shamir, 1979; Wegman and Carter, 1981). The layer of 9.4.
 - **Honey encryption** (Juels and Ristenpart, 2014). Makes wrong guesses against a low-entropy key decrypt to plausible decoys, so an offline guesser cannot tell when they have succeeded. It is a different answer to the same worry about low-entropy secrets, and one that, unlike re-encryption, works against offline guessing.
 
-## 10. Open questions
+## 11. Open questions
 
 1. What exactly a failure is (M4), and how the verifier tells an attack from a mistake with a bounded false-rejection rate.
 2. Which keys a failure can be evidence about, and how that evidence is weighed without a single node deciding alone.
 3. The epoch length, the overlap window, and how they behave across a partition.
-4. How uPOW is priced so that requirement 5 holds without excluding members on weak devices. This joins open function [#1](https://github.com/draykerdk/living-cryptography/issues/1), the uPOW specification.
+4. How uPOW is priced so that requirement 5 holds without excluding members on weak devices. The [uPOW specification](https://github.com/draykerdk/living-cryptography/blob/master/docs/upow.md) (open function [#1](https://github.com/draykerdk/living-cryptography/issues/1)) proposes a ceiling set by a low-end phone and a per-person quota, with measurements. Its own open questions remain.
 5. Whether hostile traffic can contribute net useful work at all, measured against an attacker who abandons requests (section 4.3).
 6. How audit and dissent are kept distinguishable from attacks by signature and declared scope.
+7. Which post-quantum schemes serve the anonymous parts, blind signatures for tickets and quota tokens and proofs of standing, which are still young (Q1, D2).
+8. How many shares, which threshold and which epoch length make proactive refresh affordable for a shard (9.4).
 
 ## Sources
 
@@ -190,3 +249,4 @@ The defensible core of "living" cryptography is that keys should keep changing s
 - [Living cryptography — current synthesis](https://dknowledge.drayker.org/papers/main-projects/dk/living-cryptography), Dknowledge.
 - [Veto partition experiment](https://github.com/draykerdk/dk-network/blob/master/experiments/veto-partition/REPORT.md), Dk Network.
 - [UID identity requirements](https://github.com/draykerdk/uid/blob/master/docs/identity-requirements.md).
+- [uPOW specification](https://github.com/draykerdk/living-cryptography/blob/master/docs/upow.md), Living Cryptography.
