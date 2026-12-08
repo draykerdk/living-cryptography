@@ -26,13 +26,16 @@ component:
     evidence:
       - type: document
         ref: docs/README.md
+      - type: document
+        ref: docs/threat-model-re-encryption.md
   risks:
     - Unspecified cryptography must not be treated as secure or production-ready.
     - Metaphorical descriptions can obscure concrete threat and trust assumptions.
+    - A response to failed authentication that costs the network more than the failure cost the attacker, turning the defence into a denial of service.
   contributions:
     availability: open
     entrypoint: https://github.com/draykerdk/living-cryptography/issues
   source_of_truth:
     repository: https://github.com/draykerdk/living-cryptography
     path: docs/README.md
-  last_reviewed: "2026-10-19"
+  last_reviewed: "2026-12-07"
