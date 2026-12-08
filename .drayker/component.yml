@@ -22,8 +22,12 @@ component:
     - osdk
   implementation:
     level: none
-    scope: The repository contains a research proposal; no safe production implementation is published.
+    scope: The repository contains a research proposal; no safe production implementation is published. A draft uPOW specification (docs/upow.md) comes with a reference model that measures verification cost, cheating and admission under a botnet (tools/upow); it is a model, not deployable software.
     evidence:
+      - type: document
+        ref: docs/upow.md
+      - type: test
+        ref: tools/upow/experiment.js
       - type: document
         ref: docs/README.md
       - type: document
