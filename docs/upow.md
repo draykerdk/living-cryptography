@@ -1,5 +1,7 @@
 # uPOW: the admission ticket
 
+> **Status:** Working research baseline toward the base MVP (format version 0). This specification and reference model provide a concrete starting point to build and test against; they are evolvable and replaceable, and may be superseded or discarded if a stronger design proves better in practice.
+
 Specification of the unit of proof of work a requester runs before it may attempt to authenticate: what it takes as input, how its cost is set, how the network verifies it, and how the work splits between authentication and the network's own distributed computation. It answers [open function #1](https://github.com/draykerdk/living-cryptography/issues/1). Format version 0, a draft.
 
 Nothing here runs. A [reference model](https://github.com/draykerdk/living-cryptography/tree/master/tools/upow) implements the mechanism with real hashing and signatures, and measures it (section 7). It is a model to reason and measure with, not software to deploy.
